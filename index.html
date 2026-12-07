@@ -54,25 +54,34 @@
   <h1>Phone Lookup</h1>
   <p class="sub">Paste numbers, click Run, get names, carriers and line types.</p>
 
-  <details class="panel" id="settings">
-    <summary>Settings</summary>
-    <div class="grid">
-      <div>
-        <label for="repo">Repository</label>
-        <input type="text" id="repo" placeholder="owner/repo" value="kasslangdon/phone-lookup">
-      </div>
-      <div>
-        <label for="token">GitHub access token</label>
-        <input type="password" id="token" placeholder="github_pat_...">
-      </div>
+  <div class="panel" id="unlock" hidden>
+    <label for="pw">Password</label>
+    <div class="row" style="margin-top:0">
+      <input type="password" id="pw" placeholder="Enter password" style="max-width:320px">
+      <button id="unlockBtn">Unlock</button>
+      <label class="hint" style="font-weight:400;margin:0"><input type="checkbox" id="remember"> Remember on this device</label>
     </div>
-    <div class="row">
-      <button class="secondary" id="save">Save settings</button>
-      <span class="hint">Saved only in this browser. Never shared with anyone except GitHub.</span>
+  </div>
+
+  <details class="panel" id="setup" hidden>
+    <summary>Setup (owner only)</summary>
+    <p class="hint">Lock your GitHub token with a password. The token is encrypted in this browser; only the locked version is saved to the site.</p>
+    <div class="grid">
+      <div><label for="repo">Repository with the lookup</label>
+        <input type="text" id="repo" value="kasslangdon/phone-lookup"></div>
+      <div><label for="token">GitHub access token</label>
+        <input type="password" id="token" placeholder="github_pat_..."></div>
+      <div><label for="newpw">Password for the page</label>
+        <input type="text" id="newpw" placeholder="e.g. BDEosint"></div>
+    </div>
+    <div class="row"><button id="makeKey">Create locked key</button></div>
+    <div id="keyOut" hidden>
+      <p class="hint">Last step: click the button, then click <b>Commit changes</b> on GitHub. The page will work about a minute later.</p>
+      <div class="row"><a id="commitLink" target="_blank"><button type="button">Save key to the site</button></a></div>
     </div>
   </details>
 
-  <div class="panel">
+  <div class="panel" id="main" hidden>
     <label for="numbers">Phone numbers</label>
     <textarea id="numbers" placeholder="One per line, any format, or paste a CSV with a &quot;phone&quot; column&#10;(212) 736-3100&#10;202-456-1111&#10;+1 800 829 1040"></textarea>
     <div class="row">
@@ -102,21 +111,80 @@ const WORKFLOW = 'lookup.yml';
 let lastCsv = '';
 
 // ---------- settings (stored in this browser only) ----------
+let CREDS = null; // { repo, token } once unlocked
+
 function store(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
 function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 
-$('repo').value = load('pl_repo') || $('repo').value;
-$('token').value = load('pl_token') || '';
-if (!$('token').value) $('settings').open = true;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const toB64 = u8 => btoa(String.fromCharCode(...u8));
+const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
-$('save').onclick = () => {
-  store('pl_repo', $('repo').value.trim());
-  store('pl_token', $('token').value.trim());
-  status('Settings saved.');
-  $('settings').open = false;
+async function deriveKey(pw, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function lock(obj, pw) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv },
+    await deriveKey(pw, salt), enc.encode(JSON.stringify(obj))));
+  return ['v1', toB64(salt), toB64(iv), toB64(ct)].join('.');
+}
+async function unlockKey(blob, pw) {
+  const [v, s, i, c] = blob.trim().split('.');
+  if (v !== 'v1') throw new Error('Unrecognised key file.');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(i) },
+    await deriveKey(pw, fromB64(s)), fromB64(c));
+  return JSON.parse(dec.decode(pt));
+}
+
+let KEYBLOB = null;
+async function init() {
+  try {
+    const r = await fetch('key.txt', { cache: 'no-store' });
+    if (r.ok) KEYBLOB = (await r.text()).trim();
+  } catch (e) {}
+  if (!KEYBLOB) { $('setup').hidden = false; $('setup').open = true;
+    status('No key yet. Finish Setup below.'); return; }
+  $('setup').hidden = false;
+  const saved = load('pl_pw');
+  if (saved && await tryUnlock(saved)) return;
+  $('unlock').hidden = false;
+  $('pw').focus();
+}
+async function tryUnlock(pw) {
+  try { CREDS = await unlockKey(KEYBLOB, pw); } catch (e) { return false; }
+  $('unlock').hidden = true; $('main').hidden = false; $('setup').open = false;
+  status('');
+  loadLatest();
+  return true;
+}
+$('unlockBtn').onclick = async () => {
+  const pw = $('pw').value;
+  $('unlockBtn').disabled = true;
+  status('Checking…', { spin: true });
+  const ok = await tryUnlock(pw);
+  $('unlockBtn').disabled = false;
+  if (!ok) { status('Wrong password.', { err: true }); return; }
+  if ($('remember').checked) store('pl_pw', pw);
+};
+$('pw').addEventListener('keydown', e => { if (e.key === 'Enter') $('unlockBtn').click(); });
+
+$('makeKey').onclick = async () => {
+  const repo = $('repo').value.trim(), token = $('token').value.trim(), pw = $('newpw').value;
+  if (!repo || !token || !pw) { status('Fill in all three Setup fields.', { err: true }); return; }
+  status('Locking key…', { spin: true });
+  const blob = await lock({ repo, token }, pw);
+  const pageRepo = location.hostname.endsWith('github.io')
+    ? `${location.hostname.split('.')[0]}/${location.pathname.split('/')[1]}` : 'kasslangdon/phone-lookup-page';
+  $('commitLink').href = `https://github.com/${pageRepo}/new/main?filename=key.txt&value=${encodeURIComponent(blob)}`;
+  $('keyOut').hidden = false;
+  $('token').value = '';
+  status('Key created. Click "Save key to the site".');
 };
 
-// ---------- helpers ----------
 function status(msg, opts = {}) {
   const el = $('status');
   el.className = opts.err ? 'err' : '';
@@ -130,9 +198,8 @@ const b64encode = s => btoa(String.fromCharCode(...new TextEncoder().encode(s)))
 const b64decode = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, '')), c => c.charCodeAt(0)));
 
 async function gh(path, opts = {}) {
-  const repo = $('repo').value.trim();
-  const token = $('token').value.trim();
-  if (!repo || !token) throw new Error('Open Settings and enter your repository and access token first.');
+  if (!CREDS) throw new Error('Unlock the page first.');
+  const { repo, token } = CREDS;
   const res = await fetch(`https://api.github.com/repos/${repo}${path}`, {
     ...opts,
     cache: 'no-store',
@@ -143,9 +210,9 @@ async function gh(path, opts = {}) {
       ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
     },
   });
-  if (res.status === 401) throw new Error('GitHub rejected the token (401). Check it in Settings.');
+  if (res.status === 401) throw new Error('GitHub rejected the token (401). Re-do Setup with a new token.');
   if (res.status === 403) throw new Error('Token lacks permission (403). It needs Contents and Actions: Read and write.');
-  if (res.status === 404 && !opts.allow404) throw new Error(`Not found (404): ${path}. Check the repository name in Settings.`);
+  if (res.status === 404 && !opts.allow404) throw new Error(`Not found (404): ${path}. Check the repository name in Setup.`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GitHub error ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return res.status === 204 ? {} : res.json();
@@ -290,13 +357,14 @@ $('run').onclick = async () => {
 };
 
 // Show the most recent results on load, if settings are present.
-(async () => {
-  if (!load('pl_token')) return;
+async function loadLatest() {
   try {
     const res = await gh('/contents/results.csv', { allow404: true });
-    if (res) { showResults(b64decode(res.content)); status('Showing your most recent results.'); }
-  } catch (e) { /* settings may be wrong; user will see errors on Run */ }
-})();
+    if (res) { showResults(b64decode(res.content)); status('Showing the most recent results.'); }
+  } catch (e) { status(e.message, { err: true }); }
+}
+
+init();
 </script>
 </body>
 </html>
