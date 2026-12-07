@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Lookup</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3;
+    --muted: #8b949e; --accent: #238636; --accent-h: #2ea043; --err: #f85149; --warn: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+           padding: 20px; margin-bottom: 20px; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  textarea, input[type=text], input[type=password] {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 10px; font: 14px ui-monospace, SFMono-Regular, Consolas, monospace; }
+  textarea { min-height: 200px; resize: vertical; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px;
+           padding: 9px 18px; font-weight: 600; font-size: 14px; cursor: pointer; }
+  button:hover { background: var(--accent-h); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.secondary { background: #21262d; border: 1px solid var(--border); }
+  button.secondary:hover { background: #30363d; }
+  .hint { color: var(--muted); font-size: 13px; }
+  #status { margin-top: 14px; font-size: 14px; min-height: 22px; }
+  #status.err { color: var(--err); }
+  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--muted);
+             border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite;
+             vertical-align: -1px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  td.name { font-weight: 600; }
+  td.bad { color: var(--err); }
+  details summary { cursor: pointer; font-weight: 600; }
+  details[open] summary { margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  #results { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Phone Lookup</h1>
+  <p class="sub">Paste numbers, click Run, get names, carriers and line types.</p>
+
+  <details class="panel" id="settings">
+    <summary>Settings</summary>
+    <div class="grid">
+      <div>
+        <label for="repo">Repository</label>
+        <input type="text" id="repo" placeholder="owner/repo" value="kasslangdon/phone-lookup">
+      </div>
+      <div>
+        <label for="token">GitHub access token</label>
+        <input type="password" id="token" placeholder="github_pat_...">
+      </div>
+    </div>
+    <div class="row">
+      <button class="secondary" id="save">Save settings</button>
+      <span class="hint">Saved only in this browser. Never shared with anyone except GitHub.</span>
+    </div>
+  </details>
+
+  <div class="panel">
+    <label for="numbers">Phone numbers</label>
+    <textarea id="numbers" placeholder="One per line, any format, or paste a CSV with a &quot;phone&quot; column&#10;(212) 736-3100&#10;202-456-1111&#10;+1 800 829 1040"></textarea>
+    <div class="row">
+      <button id="run">Run lookup</button>
+      <button class="secondary" id="loadfile">Open CSV file…</button>
+      <input type="file" id="file" accept=".csv,.txt" hidden>
+      <span class="hint" id="count"></span>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <div class="panel" id="results">
+    <div class="row" style="margin-top:0;margin-bottom:14px;justify-content:space-between">
+      <strong id="resultsTitle">Results</strong>
+      <span>
+        <button class="secondary" id="copy">Copy table</button>
+        <button class="secondary" id="download">Download CSV</button>
+      </span>
+    </div>
+    <div class="table-wrap"><table id="table"></table></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const WORKFLOW = 'lookup.yml';
+let lastCsv = '';
+
+// ---------- settings (stored in this browser only) ----------
+function store(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+$('repo').value = load('pl_repo') || $('repo').value;
+$('token').value = load('pl_token') || '';
+if (!$('token').value) $('settings').open = true;
+
+$('save').onclick = () => {
+  store('pl_repo', $('repo').value.trim());
+  store('pl_token', $('token').value.trim());
+  status('Settings saved.');
+  $('settings').open = false;
+};
+
+// ---------- helpers ----------
+function status(msg, opts = {}) {
+  const el = $('status');
+  el.className = opts.err ? 'err' : '';
+  el.innerHTML = (opts.spin ? '<span class="spinner"></span>' : '') + escapeHtml(msg);
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const b64encode = s => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+const b64decode = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, '')), c => c.charCodeAt(0)));
+
+async function gh(path, opts = {}) {
+  const repo = $('repo').value.trim();
+  const token = $('token').value.trim();
+  if (!repo || !token) throw new Error('Open Settings and enter your repository and access token first.');
+  const res = await fetch(`https://api.github.com/repos/${repo}${path}`, {
+    ...opts,
+    cache: 'no-store',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+  });
+  if (res.status === 401) throw new Error('GitHub rejected the token (401). Check it in Settings.');
+  if (res.status === 403) throw new Error('Token lacks permission (403). It needs Contents and Actions: Read and write.');
+  if (res.status === 404 && !opts.allow404) throw new Error(`Not found (404): ${path}. Check the repository name in Settings.`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`GitHub error ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res.status === 204 ? {} : res.json();
+}
+
+// Turn whatever was pasted into a CSV with a "phone" column.
+function toCsv(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return null;
+  if (/phone/i.test(lines[0])) return lines.join('\n') + '\n';
+  const nums = lines.map(l => parseCsv(l)[0]?.[0] ?? l).map(s => s.trim()).filter(Boolean);
+  return 'phone\n' + nums.map(n => /[",]/.test(n) ? `"${n.replace(/"/g, '""')}"` : n).join('\n') + '\n';
+}
+
+function parseCsv(text) {
+  const rows = []; let row = [], field = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') q = false;
+      else field += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else if (c !== '\r') field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(r => r.some(v => v !== ''));
+}
+
+// ---------- results table ----------
+const PREFERRED = [
+  ['input', 'Number'], ['twilio_caller_name', 'Caller name'], ['twilio_caller_type', 'Type'],
+  ['twilio_line_type', 'Line type'], ['twilio_carrier', 'Carrier'], ['offline_region', 'Region'],
+  ['offline_timezone', 'Time zone'],
+  ['numverify_location', 'Location (numverify)'], ['numverify_carrier', 'Carrier (numverify)'],
+  ['neutrino_location', 'Location (Neutrino)'], ['neutrino_carrier', 'Carrier (Neutrino)'],
+  ['twilio_valid', 'Valid'], ['error', 'Error'], ['twilio_error', 'Twilio error'],
+];
+
+function showResults(csv) {
+  lastCsv = csv;
+  const rows = parseCsv(csv);
+  if (!rows.length) return;
+  const header = rows[0];
+  const idx = Object.fromEntries(header.map((h, i) => [h, i]));
+  const cols = PREFERRED.filter(([k]) => k in idx && rows.slice(1).some(r => (r[idx[k]] || '') !== ''));
+  const t = $('table');
+  t.innerHTML = '<thead><tr>' + cols.map(([, label]) => `<th>${escapeHtml(label)}</th>`).join('') + '</tr></thead>';
+  const body = rows.slice(1).map(r => '<tr>' + cols.map(([k]) => {
+    const v = r[idx[k]] || '';
+    const cls = k === 'twilio_caller_name' ? 'name' : (/error/.test(k) || v === 'False') && v ? 'bad' : '';
+    return `<td class="${cls}">${escapeHtml(v)}</td>`;
+  }).join('') + '</tr>').join('');
+  t.innerHTML += '<tbody>' + body + '</tbody>';
+  $('resultsTitle').textContent = `Results (${rows.length - 1} numbers)`;
+  $('results').style.display = 'block';
+}
+
+$('download').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lastCsv], { type: 'text/csv' }));
+  a.download = 'results.csv';
+  a.click();
+};
+$('copy').onclick = async () => {
+  const tsv = [...$('table').rows].map(r => [...r.cells].map(c => c.textContent).join('\t')).join('\n');
+  try { await navigator.clipboard.writeText(tsv); status('Table copied. Paste it into Excel or Google Sheets.'); }
+  catch (e) { status('Could not copy automatically. Use Download CSV instead.', { err: true }); }
+};
+
+// ---------- file picker ----------
+$('loadfile').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  if (f) { $('numbers').value = await f.text(); updateCount(); }
+};
+function updateCount() {
+  const csv = toCsv($('numbers').value);
+  const n = csv ? csv.trim().split('\n').length - 1 : 0;
+  $('count').textContent = n ? `${n} number${n === 1 ? '' : 's'}` : '';
+}
+$('numbers').addEventListener('input', updateCount);
+
+// ---------- run ----------
+$('run').onclick = async () => {
+  const csv = toCsv($('numbers').value);
+  if (!csv) { status('Paste some numbers first.', { err: true }); return; }
+  $('run').disabled = true;
+  try {
+    const started = Date.now();
+    status('Sending numbers to GitHub…', { spin: true });
+
+    const existing = await gh('/contents/numbers.csv', { allow404: true });
+    const same = existing && b64decode(existing.content) === csv;
+    if (same) {
+      // Same list as last time: a commit would change nothing, so start the run directly.
+      await gh(`/actions/workflows/${WORKFLOW}/dispatches`, {
+        method: 'POST', body: JSON.stringify({ ref: 'main' }) });
+    } else {
+      await gh('/contents/numbers.csv', {
+        method: 'PUT',
+        body: JSON.stringify({
+          message: 'Lookup from web page',
+          content: b64encode(csv),
+          ...(existing ? { sha: existing.sha } : {}),
+        }),
+      });
+    }
+
+    // Find the run that just started.
+    status('Waiting for the lookup to start…', { spin: true });
+    let run = null;
+    for (let i = 0; i < 40 && !run; i++) {
+      await sleep(3000);
+      const data = await gh(`/actions/workflows/${WORKFLOW}/runs?per_page=5`);
+      run = (data.workflow_runs || []).find(r => new Date(r.created_at).getTime() >= started - 15000);
+    }
+    if (!run) throw new Error('The lookup did not start. Check the Actions tab in your repository.');
+
+    // Wait for it to finish.
+    while (run.status !== 'completed') {
+      const secs = Math.round((Date.now() - started) / 1000);
+      status(`Looking up numbers… (${secs}s)`, { spin: true });
+      await sleep(4000);
+      run = await gh(`/actions/runs/${run.id}`);
+    }
+    if (run.conclusion !== 'success') {
+      throw new Error(`The lookup failed (${run.conclusion}). Open the Actions tab in your repository to see why.`);
+    }
+
+    status('Fetching results…', { spin: true });
+    const res = await gh('/contents/results.csv');
+    showResults(b64decode(res.content));
+    status(`Done in ${Math.round((Date.now() - started) / 1000)}s.`);
+  } catch (e) {
+    status(e.message, { err: true });
+  } finally {
+    $('run').disabled = false;
+  }
+};
+
+// Show the most recent results on load, if settings are present.
+(async () => {
+  if (!load('pl_token')) return;
+  try {
+    const res = await gh('/contents/results.csv', { allow404: true });
+    if (res) { showResults(b64decode(res.content)); status('Showing your most recent results.'); }
+  } catch (e) { /* settings may be wrong; user will see errors on Run */ }
+})();
+</script>
+</body>
+</html>
