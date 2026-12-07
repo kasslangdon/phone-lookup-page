@@ -338,9 +338,18 @@ $('run').onclick = async () => {
     }
 
     status('Fetching results…', { spin: true });
-    const res = await gh('/contents/results.csv?ref=results');
+    const branch = `results-${run.id}`;
+    const res = await gh(`/contents/results.csv?ref=${branch}`);
     showResults(b64decode(res.content));
-    status(`Done in ${Math.round((Date.now() - started) / 1000)}s. Results are erased from GitHub in 10 minutes; use Download CSV to keep a copy.`);
+
+    // Erase from GitHub now that the results are on screen.
+    status('Erasing results from GitHub…', { spin: true });
+    let erased = true;
+    try { await gh(`/git/refs/heads/${branch}`, { method: 'DELETE' }); } catch (e) { erased = false; }
+    try { await gh(`/actions/runs/${run.id}`, { method: 'DELETE' }); } catch (e) { erased = false; }
+    status(`Done in ${Math.round((Date.now() - started) / 1000)}s. ` + (erased
+      ? 'Results have been erased from GitHub and will be gone when you leave this page. Use Download CSV to keep a copy.'
+      : 'Could not erase right away; they will be erased automatically within a few hours. Use Download CSV to keep a copy.'));
   } catch (e) {
     status(e.message, { err: true });
   } finally {
@@ -349,12 +358,7 @@ $('run').onclick = async () => {
 };
 
 // Show the most recent results on load, if settings are present.
-async function loadLatest() {
-  try {
-    const res = await gh('/contents/results.csv?ref=results', { allow404: true });
-    if (res) { showResults(b64decode(res.content)); status('Showing the most recent results (erased 10 minutes after the run).'); }
-  } catch (e) { status(e.message, { err: true }); }
-}
+async function loadLatest() { /* results are erased after viewing; nothing to load */ }
 
 init();
 </script>
