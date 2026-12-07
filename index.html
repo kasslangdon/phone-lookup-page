@@ -212,7 +212,7 @@ async function gh(path, opts = {}) {
   });
   if (res.status === 401) throw new Error('GitHub rejected the token (401). Re-do Setup with a new token.');
   if (res.status === 403) throw new Error('Token lacks permission (403). It needs Contents and Actions: Read and write.');
-  if (res.status === 404 && !opts.allow404) throw new Error(`Not found (404): ${path}. Check the repository name in Setup.`);
+  if (res.status === 404 && !opts.allow404) throw new Error(`Not found (404): ${path}. If this was a results check, they may already have been erased.`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GitHub error ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return res.status === 204 ? {} : res.json();
@@ -310,24 +310,13 @@ $('run').onclick = async () => {
     const started = Date.now();
     status('Sending numbers to GitHub…', { spin: true });
 
-    const existing = await gh('/contents/numbers.csv', { allow404: true });
-    const same = existing && b64decode(existing.content) === csv;
-    if (same) {
-      // Same list as last time: a commit would change nothing, so start the run directly.
-      await gh(`/actions/workflows/${WORKFLOW}/dispatches`, {
-        method: 'POST', body: JSON.stringify({ ref: 'main' }) });
-    } else {
-      await gh('/contents/numbers.csv', {
-        method: 'PUT',
-        body: JSON.stringify({
-          message: 'Lookup from web page',
-          content: b64encode(csv),
-          ...(existing ? { sha: existing.sha } : {}),
-        }),
-      });
-    }
+    const parsed = parseCsv(csv);
+    const col = Math.max(0, parsed[0].findIndex(h => /phone/i.test(h)));
+    const nums = parsed.slice(1).map(r => (r[col] || '').trim()).filter(Boolean).join('\n');
+    if (nums.length > 60000) throw new Error('Too many numbers for one run. Split the list into smaller batches (about 3,000 numbers each).');
+    await gh(`/actions/workflows/${WORKFLOW}/dispatches`, {
+      method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { numbers: nums } }) });
 
-    // Find the run that just started.
     status('Waiting for the lookup to start…', { spin: true });
     let run = null;
     for (let i = 0; i < 40 && !run; i++) {
@@ -349,9 +338,9 @@ $('run').onclick = async () => {
     }
 
     status('Fetching results…', { spin: true });
-    const res = await gh('/contents/results.csv');
+    const res = await gh('/contents/results.csv?ref=results');
     showResults(b64decode(res.content));
-    status(`Done in ${Math.round((Date.now() - started) / 1000)}s.`);
+    status(`Done in ${Math.round((Date.now() - started) / 1000)}s. Results are erased from GitHub in 10 minutes; use Download CSV to keep a copy.`);
   } catch (e) {
     status(e.message, { err: true });
   } finally {
@@ -362,8 +351,8 @@ $('run').onclick = async () => {
 // Show the most recent results on load, if settings are present.
 async function loadLatest() {
   try {
-    const res = await gh('/contents/results.csv', { allow404: true });
-    if (res) { showResults(b64decode(res.content)); status('Showing the most recent results.'); }
+    const res = await gh('/contents/results.csv?ref=results', { allow404: true });
+    if (res) { showResults(b64decode(res.content)); status('Showing the most recent results (erased 10 minutes after the run).'); }
   } catch (e) { status(e.message, { err: true }); }
 }
 
