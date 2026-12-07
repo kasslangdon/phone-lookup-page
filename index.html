@@ -249,6 +249,8 @@ const PREFERRED = [
   ['input', 'Number'], ['twilio_caller_name', 'Caller name'], ['twilio_caller_type', 'Type'],
   ['twilio_line_type', 'Line type'], ['twilio_carrier', 'Carrier'], ['offline_region', 'Region'],
   ['offline_timezone', 'Time zone'],
+  ['ftc_complaints', 'FTC complaints (30d)'], ['ftc_robocalls', 'Robocall reports'],
+  ['ftc_last_reported', 'Last reported'], ['ftc_top_subject', 'Complaint topic'],
   ['numverify_location', 'Location (numverify)'], ['numverify_carrier', 'Carrier (numverify)'],
   ['neutrino_location', 'Location (Neutrino)'], ['neutrino_carrier', 'Carrier (Neutrino)'],
   ['twilio_valid', 'Valid'], ['error', 'Error'], ['twilio_error', 'Twilio error'],
@@ -266,7 +268,7 @@ function showResults(csv) {
   t.innerHTML = '<thead><tr>' + cols.map(([, label]) => `<th>${escapeHtml(label)}</th>`).join('') + '</tr></thead>';
   const body = rows.slice(1).map(r => '<tr>' + cols.map(([k]) => {
     const v = r[idx[k]] || '';
-    const cls = k === 'twilio_caller_name' ? 'name' : (/error/.test(k) || v === 'False') && v ? 'bad' : '';
+    const cls = k === 'twilio_caller_name' ? 'name' : ((/error/.test(k) || v === 'False') && v) || (k === 'ftc_complaints' && +v > 0) ? 'bad' : '';
     return `<td class="${cls}">${escapeHtml(v)}</td>`;
   }).join('') + '</tr>').join('');
   t.innerHTML += '<tbody>' + body + '</tbody>';
